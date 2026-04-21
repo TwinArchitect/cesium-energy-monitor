@@ -7,8 +7,8 @@ export default function AlertPanel() {
   const dismissAlert = useStore((s) => s.dismissAlert)
 
   return (
-    <div className="absolute top-4 right-4 w-80 flex flex-col gap-2 z-10">
-      <div className="flex items-center gap-2 mb-1">
+    <div className="absolute top-16 right-4 w-80 flex flex-col gap-2 z-10">
+      <div className="flex items-center gap-2 mb-1 px-1">
         <Zap size={14} className="text-orange-400" />
         <span className="text-xs text-orange-400 font-semibold tracking-widest uppercase">
           Live Alerts
@@ -24,7 +24,8 @@ export default function AlertPanel() {
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: 40 }}
             transition={{ duration: 0.25 }}
-            className={`rounded-lg border px-3 py-2.5 backdrop-blur-md flex items-start gap-2 ${
+            style={{ padding: '12px 16px' }}
+            className={`rounded-lg border backdrop-blur-md flex items-start gap-2.5 shadow-lg ${
               alert.severity === 'critical'
                 ? 'bg-red-950/60 border-red-500/40 text-red-300'
                 : 'bg-orange-950/60 border-orange-500/40 text-orange-300'

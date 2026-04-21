@@ -26,6 +26,10 @@ html, body, #root {
   display: none !important;
 }
 
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 /* 隐藏 Cesium 默认工具栏 */
 .cesium-viewer-toolbar,
 .cesium-viewer-animationContainer,

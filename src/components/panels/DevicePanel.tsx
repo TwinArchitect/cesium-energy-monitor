@@ -32,9 +32,10 @@ export default function DevicePanel() {
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: -40 }}
           transition={{ duration: 0.3 }}
-          className="absolute left-4 top-1/2 -translate-y-1/2 w-72 z-10
-            bg-slate-900/80 backdrop-blur-md border border-slate-700/50
-            rounded-xl p-4 flex flex-col gap-3"
+          style={{ padding: 20 }}
+          className="absolute left-4 bottom-6 w-72 z-20
+            bg-slate-900/85 backdrop-blur-md border border-slate-700/60
+            rounded-xl flex flex-col gap-3 shadow-xl"
         >
           {/* 头部 */}
           <div className="flex items-start justify-between">
