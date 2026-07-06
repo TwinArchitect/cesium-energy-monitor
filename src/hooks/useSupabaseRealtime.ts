@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState, useCallback, useRef } from 'react'
-import { supabase } from '@/lib/supabase'
+import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import type { Asset, WeatherGrid, SimulatorState } from '@/lib/database.types'
 
@@ -18,6 +18,7 @@ let initialSnapshotCache: InitialSnapshot | null = null
 let initialSnapshotPromise: Promise<InitialSnapshot> | null = null
 
 async function fetchInitialSnapshot(): Promise<InitialSnapshot> {
+  if (!supabase) return { assets: [], weatherGrid: [], simulatorState: null }
   if (initialSnapshotCache) return initialSnapshotCache
   if (initialSnapshotPromise) return initialSnapshotPromise
 
@@ -144,6 +145,13 @@ export function useSupabaseRealtime(): RealtimeData {
   }, [])
 
   useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setIsConnected(false)
+      setError(null)
+      return
+    }
+    const client = supabase
+
     // 如果已有 channel，不再创建（防止 StrictMode 双重执行）
     if (channelsRef.current.length > 0) return
 
@@ -151,7 +159,7 @@ export function useSupabaseRealtime(): RealtimeData {
 
     try {
       // 订阅 assets 表（batch 缓冲）
-      const assetsChannel = supabase
+      const assetsChannel = client
         .channel(`assets-changes-${channelIdRef.current}`)
         .on(
           'postgres_changes',
@@ -179,7 +187,7 @@ export function useSupabaseRealtime(): RealtimeData {
         })
 
       // 订阅 weather_grid 表（batch 缓冲）
-      const gridChannel = supabase
+      const gridChannel = client
         .channel(`weather-grid-changes-${channelIdRef.current}`)
         .on(
           'postgres_changes',
@@ -201,7 +209,7 @@ export function useSupabaseRealtime(): RealtimeData {
         .subscribe()
 
       // 订阅 simulator_state 表（单条，量小，直接 set）
-      const stateChannel = supabase
+      const stateChannel = client
         .channel(`simulator-state-changes-${channelIdRef.current}`)
         .on(
           'postgres_changes',
@@ -225,7 +233,7 @@ export function useSupabaseRealtime(): RealtimeData {
     return () => {
       // 清理所有 channel
       channelsRef.current.forEach((ch) => {
-        supabase.removeChannel(ch)
+        client.removeChannel(ch)
       })
       channelsRef.current = []
       if (assetTimerRef.current) clearTimeout(assetTimerRef.current)
