@@ -6,6 +6,8 @@ export default function AlertPanel() {
   const alerts = useStore((s) => s.alerts)
   const dismissAlert = useStore((s) => s.dismissAlert)
 
+  if (alerts.length === 0) return null
+
   return (
     <div className="absolute top-16 right-4 w-80 flex flex-col gap-2 z-10">
       <div className="flex items-center gap-2 mb-1 px-1">

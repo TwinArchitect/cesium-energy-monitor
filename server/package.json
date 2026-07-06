@@ -1,0 +1,17 @@
+{
+  "name": "gge-data-server",
+  "version": "1.0.0",
+  "description": "GGE Energy Station Data Server - REST + SSE + Supabase Simulator",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node --watch --env-file=.env src/index.js",
+    "start": "node --env-file=.env src/index.js",
+    "simulator": "node --env-file=.env src/simulator.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4",
+    "cors": "^2.8.5",
+    "express": "^4.18.2"
+  }
+}

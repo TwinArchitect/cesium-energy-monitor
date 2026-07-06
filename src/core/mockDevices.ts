@@ -1,4 +1,4 @@
-import type { Device } from '@/types'
+import type { Device, DeviceStatus } from '@/types'
 
 function rand(min: number, max: number) {
   return Math.random() * (max - min) + min
@@ -36,7 +36,67 @@ const FIXED_DEVICES: Omit<Device, 'updatedAt'>[] = [
   { id: 'pl-5', name: 'Pipeline EXPORT', type: 'pipeline', lat: 27.2, lng: 49.2, status: 'offline', power: 0,   temperature: 28, pressure: 0 },
 ]
 
+/**
+ * 生成输电网络支援层数据。
+ * 这里更偏演示叙事：少量关键资产点 + 枢纽 + 输电线，比纯海量点更可读。
+ */
+export function generateMassiveDevices(count: number = 900): Device[] {
+  const devices: Device[] = []
+  const types: Device['type'][] = ['wind_turbine', 'solar_panel', 'solar_panel', 'substation', 'pipeline']
+  const statuses: DeviceStatus[] = ['normal', 'warning', 'critical', 'offline']
+  const weights = [0.9, 0.075, 0.02, 0.005]
+
+  // Match the geospatial twin theatre: North Africa, Middle East, and South Europe.
+  const regions = [
+    { name: 'SaharaSolar', lat: 25.5, lng: 10.5, radius: 7.5 },
+    { name: 'SaudiSolar', lat: 24.7, lng: 45.8, radius: 6.5 },
+    { name: 'UAESolar', lat: 24.3, lng: 54.5, radius: 3.8 },
+    { name: 'EgyptWind', lat: 27.4, lng: 32.7, radius: 4.6 },
+    { name: 'TurkeyWind', lat: 38.5, lng: 32.8, radius: 5.4 },
+    { name: 'SouthEuropeGrid', lat: 38.4, lng: -4.5, radius: 5.8 },
+  ]
+
+  for (let i = 0; i < count; i++) {
+    const region = regions[Math.floor(Math.random() * regions.length)]
+    const angle = Math.random() * Math.PI * 2
+    const distance = Math.sqrt(Math.random()) * region.radius
+    const lat = region.lat + Math.sin(angle) * distance
+    const lng = region.lng + Math.cos(angle) * distance * 0.8 // 压缩经度避免变形
+
+    // 按权重随机选择状态
+    const statusRoll = Math.random()
+    let status: DeviceStatus = 'normal'
+    let cumsum = 0
+    for (let j = 0; j < statuses.length; j++) {
+      cumsum += weights[j]
+      if (statusRoll < cumsum) {
+        status = statuses[j]
+        break
+      }
+    }
+
+    const type = types[Math.floor(Math.random() * types.length)]
+    const isPipeline = type === 'pipeline'
+
+    devices.push({
+      id: `dev-${i.toString().padStart(6, '0')}`,
+      name: `${type}-${region.name}-${i}`,
+      type,
+      lat,
+      lng,
+      status,
+      power: isPipeline ? rand(2.5, 9) : rand(0.8, 8),
+      temperature: status === 'critical' ? rand(62, 86) : rand(20, 58),
+      pressure: isPipeline ? rand(2, 8) : undefined,
+      updatedAt: Date.now(),
+    })
+  }
+
+  return devices
+}
+
 export function generateDevices(): Device[] {
+  // 默认返回 300 个设备（保留原有行为）
   return FIXED_DEVICES.map((d) => ({ ...d, updatedAt: Date.now() }))
 }
 

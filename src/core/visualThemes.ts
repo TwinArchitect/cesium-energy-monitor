@@ -74,8 +74,8 @@ export const THEMES: Record<VisualTheme, ThemeConfig> = {
    * 适合: 数字孪生、数据可视化、监控大屏
    */
   'minimal-tech': {
-    name: '极简科技',
-    description: '深邃暗色底图，设备光晕突出，专业数据可视化',
+    name: 'Minimal Tech',
+    description: 'Dark analytical basemap with glowing operational assets',
     baseImagery: {
       brightness: 0.9,    // 保持深邃，过曝会失去科技感
       contrast: 1.0,    // 自然对比，底图本身设计感强
@@ -93,13 +93,13 @@ export const THEMES: Record<VisualTheme, ThemeConfig> = {
       fog: false,              // 关闭: 电子底图要清晰
     },
     terrain: {
-      maximumScreenSpaceError: 2,  // 拉满: 消除地形锯齿
+      maximumScreenSpaceError: 4,  // 平衡: 减少缩放时LOD重算开销
       verticalExaggeration: 1.0,   // 真实比例: 不失真
       depthTestAgainstTerrain: false, // 设备始终可见
       showSkirts: false,           // 更干净
     },
     lighting: {
-      enabled: false,  // 关闭: 保持底图均匀，设备发光是焦点
+      enabled: true,  // 关闭: 保持底图均匀，设备发光是焦点
     },
     postProcess: {
       msaaSamples: 8,   // 拉满: 8x抗锯齿
@@ -122,8 +122,8 @@ export const THEMES: Record<VisualTheme, ThemeConfig> = {
    * 适合: 展示效果、演讲、截图
    */
   'dramatic': {
-    name: '戏剧性',
-    description: '强光照明暗，雾效纵深，适合展示和截图',
+    name: 'Dramatic',
+    description: 'Stronger lighting, depth, and bloom for presentation shots',
     baseImagery: {
       brightness: 0.85,   // 稍暗: 给光照留空间
       contrast: 1.05,     // 略增对比
@@ -173,8 +173,8 @@ export const THEMES: Record<VisualTheme, ThemeConfig> = {
    * 适合: 需要清晰读图、打印、GIS分析
    */
   'clean-light': {
-    name: '干净清晰',
-    description: '无效果干扰，底图清晰，适合读图和分析',
+    name: 'Clean Analysis',
+    description: 'Clear basemap and restrained effects for GIS inspection',
     baseImagery: {
       brightness: 1.0,    // 原始亮度
       contrast: 1.0,
@@ -198,7 +198,7 @@ export const THEMES: Record<VisualTheme, ThemeConfig> = {
       showSkirts: false,
     },
     lighting: {
-      enabled: false,
+      enabled: true,
     },
     postProcess: {
       msaaSamples: 4,   // 标准抗锯齿

@@ -1,23 +1,28 @@
 import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Settings2, Globe, Eye, Layers, ChevronLeft, ChevronRight,
-  Camera, RotateCcw, ArrowUp, Navigation,  Palette,
+  Settings2, Globe, Layers, ChevronLeft, ChevronRight,
+  Camera, RotateCcw, ArrowUp, Navigation, Palette,
 } from 'lucide-react'
 import type { VisualTheme } from '@/core/visualThemes'
 
 export interface SceneConfig {
-  labels: boolean       // 地名标签显示 / Geographic labels visibility
-  deviceFilter: 'all' | 'warning' | 'critical' | 'offline'
-  pointSize: number
+  labels: boolean
   centerLat: number
   centerLng: number
-  height: number       // 相机高度 km
-  pitch: number        // 俯仰角 度（负数）
+  height: number
+  pitch: number
   cameraAction: 'none' | 'home' | 'north' | 'goto'
-  theme: VisualTheme   // 视觉主题 / Visual theme
-  earthReady: boolean  // 地球就绪（内部状态）/ Earth ready (internal)
-  flyInComplete: boolean // 飞入完成（内部状态）/ Fly-in complete (internal)
+  theme: VisualTheme
+  earthReady: boolean
+  flyInComplete: boolean
+  showWeatherHeatmap: boolean
+  showAssetLayer: boolean
+  deviceFilter: 'all' | 'warning' | 'critical' | 'offline'
+  pointRenderMode: 'raw' | 'cluster'
+  showFlowLines: boolean
+  showPulse: boolean
+  clusterStrength: number
 }
 
 // export const REGION_COORDS = {
@@ -37,7 +42,6 @@ export default function ControlPanel({ config, onChange }: Props) {
 
   return (
     <div className="absolute left-4 top-20 z-10 flex items-start gap-1">
-      {/* 折叠按钮 */}
       <button
         onClick={() => setOpen((v) => !v)}
         className="mt-1 w-7 h-7 rounded-full bg-slate-900/85 border border-slate-700/60
@@ -58,7 +62,6 @@ export default function ControlPanel({ config, onChange }: Props) {
               rounded-xl flex flex-col shadow-xl shadow-black/50 overflow-hidden"
             style={{ padding: 12 }}
           >
-            {/* 标题 + Tab */}
             <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-700/50">
               <Settings2 size={13} className="text-cyan-400" />
               <span className="text-xs font-bold text-cyan-300 tracking-widest uppercase flex-1">Scene Control</span>
@@ -75,41 +78,32 @@ export default function ControlPanel({ config, onChange }: Props) {
 
             <div className="p-4 flex flex-col gap-4 overflow-y-auto max-h-[calc(100vh-180px)]">
 
-              {/* ── Scene Tab ── */}
               {tab === 'scene' && <>
-                <Section icon={<Layers size={12} />} label="Device Filter">
-                  <div className="grid grid-cols-2 gap-1">
-                    {(['all','warning','critical','offline'] as const).map((f) => (
-                      <button key={f} onClick={() => onChange({ deviceFilter: f })}
-                        className={`text-xs px-2.5 py-1.5 rounded-lg border transition-all capitalize
-                          ${config.deviceFilter === f
-                            ? 'bg-cyan-900/50 border-cyan-600/60 text-cyan-300'
-                            : 'border-slate-700/40 text-slate-500 hover:text-slate-300 hover:bg-slate-800/50'}`}>
-                        {f}
-                      </button>
-                    ))}
-                  </div>
-                </Section>
-
-                <Section icon={<Eye size={12} />} label={`Point Size — ${config.pointSize.toFixed(1)}×`}>
-                  <div className="flex items-center gap-2">
-                    <input type="range" min={0.5} max={4} step={0.5}
-                      value={config.pointSize}
-                      onChange={(e) => onChange({ pointSize: parseFloat(e.target.value) })}
-                      className="flex-1 accent-cyan-400 cursor-pointer h-1" />
-                    <NumInput value={config.pointSize} min={0.5} max={4} step={0.5}
-                      onChange={(v) => onChange({ pointSize: v })} />
-                  </div>
-                </Section>
-
                 <ThemeSelector value={config.theme} onChange={(v) => onChange({ theme: v })} />
 
                 <Section icon={<Globe size={12} />} label="Scene Options">
                   <Toggle label="Labels" value={config.labels} onChange={(v) => onChange({ labels: v })} />
+                  <Toggle label="Weather Heatmap" value={config.showWeatherHeatmap} onChange={(v) => onChange({ showWeatherHeatmap: v })} />
                 </Section>
+
+                <Section icon={<Layers size={12} />} label="Operational Overlay">
+                  <Toggle
+                    label="Transmission Network"
+                    value={config.showAssetLayer}
+                    onChange={(v) => onChange({
+                      showAssetLayer: v,
+                      showFlowLines: v,
+                      showPulse: v,
+                      pointRenderMode: 'raw',
+                    })}
+                  />
+                  <p className="text-[10px] leading-snug text-slate-500">
+                    Asset density, cross-region flow, and telemetry pulses are shown as one dispatch scene.
+                  </p>
+                </Section>
+
               </>}
 
-              {/* ── Camera Tab ── */}
               {tab === 'camera' && <>
                 <Section icon={<Globe size={12} />} label="Center Point">
                   <div className="grid grid-cols-2 gap-2">
@@ -192,15 +186,6 @@ function Toggle({ label, value, onChange }: { label: string; value: boolean; onC
   )
 }
 
-function NumInput({ value, min, max, step, onChange }: { value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
-  return (
-    <input type="number" value={value} min={min} max={max} step={step}
-      onChange={(e) => onChange(parseFloat(e.target.value) || min)}
-      className="w-14 text-xs text-center bg-slate-800/80 border border-slate-700/50
-        rounded px-1 py-1 text-slate-300 focus:outline-none focus:border-cyan-600" />
-  )
-}
-
 function LabeledNum({ label, value, min, max, step, onChange }: { label: string; value: number; min: number; max: number; step: number; onChange: (v: number) => void }) {
   return (
     <div className="flex flex-col gap-1">
@@ -225,12 +210,11 @@ function CamBtn({ icon, label, onClick }: { icon: React.ReactNode; label: string
   )
 }
 
-// 视觉主题选择器 / Visual Theme Selector
 function ThemeSelector({ value, onChange }: { value: VisualTheme; onChange: (v: VisualTheme) => void }) {
   const themes: { key: VisualTheme; name: string; desc: string; color: string }[] = [
-    { key: 'minimal-tech', name: '极简科技', desc: '深邃底图 + 发光设备', color: 'from-cyan-500 to-blue-600' },
-    { key: 'dramatic', name: '戏剧性', desc: '强光照 + 雾效纵深', color: 'from-purple-500 to-pink-600' },
-    { key: 'clean-light', name: '干净清晰', desc: '无效果干扰', color: 'from-slate-400 to-slate-600' },
+    { key: 'minimal-tech', name: 'Minimal Tech', desc: 'Dark basemap + glowing assets', color: 'from-cyan-500 to-blue-600' },
+    { key: 'dramatic', name: 'Dramatic', desc: 'Strong lighting + atmospheric depth', color: 'from-purple-500 to-pink-600' },
+    { key: 'clean-light', name: 'Clean Analysis', desc: 'Clear map with minimal effects', color: 'from-slate-400 to-slate-600' },
   ]
 
   return (

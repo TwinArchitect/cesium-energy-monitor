@@ -1,10 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as Cesium from 'cesium'
 import { useStore } from '@/store/useStore'
 import type { Device } from '@/types'
 import type { SceneConfig } from '@/components/panels/ControlPanel'
 import type { ThemeConfig } from '@/core/visualThemes'
 import { getTheme } from '@/core/visualThemes'
+import { GpuPointPrimitive } from '@/core/GpuPointPrimitive'
 
 // 设备状态对应颜色（科技感配色）
 // const STATUS_COLOR: Record<string, string> = {
@@ -43,14 +44,228 @@ function arcPositions(
   return pts
 }
 
-// 设备群中心坐标
-const TARGET_LNG     = 45
-const TARGET_LAT     = 24
-const INTRO_HEIGHT   = 14000000
+interface ClusterMeta {
+  id: string
+  count: number
+  lng: number
+  lat: number
+}
+
+function buildClusterDevices(devices: Device[], cellDeg: number) {
+  type Agg = {
+    count: number
+    sumLng: number
+    sumLat: number
+    sumPower: number
+    sumTemp: number
+    critical: number
+    warning: number
+    offline: number
+    normal: number
+    updatedAt: number
+  }
+
+  const buckets = new Map<string, Agg>()
+  for (const d of devices) {
+    const gx = Math.floor((d.lng + 180) / cellDeg)
+    const gy = Math.floor((d.lat + 90) / cellDeg)
+    const key = `${gx}:${gy}`
+    const prev = buckets.get(key)
+    if (prev) {
+      prev.count += 1
+      prev.sumLng += d.lng
+      prev.sumLat += d.lat
+      prev.sumPower += d.power
+      prev.sumTemp += d.temperature
+      prev.updatedAt = Math.max(prev.updatedAt, d.updatedAt)
+      if (d.status === 'critical') prev.critical += 1
+      else if (d.status === 'warning') prev.warning += 1
+      else if (d.status === 'offline') prev.offline += 1
+      else prev.normal += 1
+      continue
+    }
+
+    buckets.set(key, {
+      count: 1,
+      sumLng: d.lng,
+      sumLat: d.lat,
+      sumPower: d.power,
+      sumTemp: d.temperature,
+      critical: d.status === 'critical' ? 1 : 0,
+      warning: d.status === 'warning' ? 1 : 0,
+      offline: d.status === 'offline' ? 1 : 0,
+      normal: d.status === 'normal' ? 1 : 0,
+      updatedAt: d.updatedAt,
+    })
+  }
+
+  const clusterMeta = new Map<string, ClusterMeta>()
+  const clusterDevices: Device[] = []
+  let idx = 0
+  for (const agg of buckets.values()) {
+    const id = `cluster:${idx++}`
+    const lng = agg.sumLng / agg.count
+    const lat = agg.sumLat / agg.count
+    const status = agg.critical > 0
+      ? 'critical'
+      : agg.warning > 0
+        ? 'warning'
+        : agg.offline > 0
+          ? 'offline'
+          : 'normal'
+
+    clusterMeta.set(id, { id, count: agg.count, lng, lat })
+    clusterDevices.push({
+      id,
+      name: `Cluster (${agg.count})`,
+      type: 'substation',
+      lat,
+      lng,
+      clusterCount: agg.count,
+      status,
+      power: agg.sumPower / agg.count,
+      temperature: agg.sumTemp / agg.count,
+      updatedAt: agg.updatedAt,
+    })
+  }
+
+  return { clusterDevices, clusterMeta }
+}
+
+function getClusterCellDegByCameraHeight(heightM: number, totalCount: number, strength: number): number {
+  let base: number
+  if (heightM > 5_000_000) base = totalCount >= 50_000 ? 0.78 : 0.58
+  else if (heightM > 2_000_000) base = totalCount >= 50_000 ? 0.58 : 0.44
+  else if (heightM > 900_000) base = totalCount >= 50_000 ? 0.42 : 0.32
+  else if (heightM > 450_000) base = totalCount >= 50_000 ? 0.30 : 0.24
+  else if (heightM > 220_000) base = totalCount >= 50_000 ? 0.22 : 0.18
+  else base = totalCount >= 50_000 ? 0.16 : 0.13
+
+  const mapped = base * strength
+  return Math.min(2.0, Math.max(0.08, mapped))
+}
+
+/**
+ * 创建流光流动效果的自定义材质（方向 A：极限性能 - GLSL Shader）
+ * v2: 中心轨迹底线 + 双脉冲叠加 + 边缘渐晕，更精致通透
+ */
+function createFlowMaterial(color: Cesium.Color, speed = 1.8, glowIntensity = 1.0) {
+  return new Cesium.Material({
+    fabric: {
+      type: 'FlowLineSharedV2',
+      uniforms: {
+        color: color,
+        speed: speed,
+        glowIntensity: glowIntensity,
+      },
+      source: `
+        uniform vec4 color;
+        uniform float speed;
+        uniform float glowIntensity;
+
+        czm_material czm_getMaterial(czm_materialInput materialInput) {
+          czm_material material = czm_getDefaultMaterial(materialInput);
+
+          float time = czm_frameNumber / 60.0;
+          float st   = materialInput.st.s;  // 沿线坐标 [0,1]
+          float sv   = materialInput.st.t;  // 垂直坐标 [0,1]
+
+          // ── 1. 中心轨迹底线：始终可见，极细极淡 ──────────────
+          float centerDist = abs(sv - 0.5) * 2.0;  // 0=中心 1=边缘
+          float trail = (1.0 - centerDist * centerDist) * 0.18;
+
+          // ── 2. 主脉冲（快，锐利）──────────────────────────────
+          float pulse1 = fract(st * 3.0 - time * speed);
+          float beam1  = smoothstep(0.0, 0.18, pulse1) * smoothstep(0.55, 0.22, pulse1);
+          beam1 *= (1.0 - centerDist * 0.6);  // 中心更亮
+
+          // ── 3. 次脉冲（慢，宽，相位偏移）────────────────────
+          float pulse2 = fract(st * 3.0 - time * speed * 0.55 + 0.5);
+          float beam2  = smoothstep(0.0, 0.35, pulse2) * smoothstep(0.9, 0.45, pulse2) * 0.4;
+
+          // ── 4. 合并亮度 ──────────────────────────────────────
+          float brightness = trail + (beam1 + beam2) * glowIntensity;
+          brightness = clamp(brightness, 0.0, 1.0);
+
+          material.diffuse  = color.rgb;
+          material.alpha    = brightness * color.a;
+          material.emission = color.rgb * brightness * glowIntensity * 0.9;
+
+          return material;
+        }
+      `,
+    },
+  })
+}
+
+/**
+ * 生成设备点位的静态 billboard 纹理（离屏 canvas → data URL）
+ * 每种颜色只生成一次，后续全部复用同一张图，大幅减少 texture 数量
+ */
+// function makePointImage(hexColor: string, size = 24, outline = false): string {
+//   // hex -> rgb 数值
+//   const hex = hexColor.replace('#', '')
+//   const rr = parseInt(hex.slice(0, 2), 16)
+//   const gg = parseInt(hex.slice(2, 4), 16)
+//   const bb = parseInt(hex.slice(4, 6), 16)
+//
+//   const c = document.createElement('canvas')
+//   c.width = c.height = size
+//   const ctx = c.getContext('2d')!
+//   const cr = size / 2
+//
+//   const grd = ctx.createRadialGradient(cr, cr, cr * 0.15, cr, cr, cr)
+//   grd.addColorStop(0,    `rgba(${rr},${gg},${bb},1.0)`)
+//   grd.addColorStop(0.5,  `rgba(${rr},${gg},${bb},0.85)`)
+//   grd.addColorStop(1,    `rgba(${rr},${gg},${bb},0)`)
+//
+//   ctx.beginPath()
+//   ctx.arc(cr, cr, cr * 0.92, 0, Math.PI * 2)
+//   ctx.fillStyle = grd
+//   ctx.fill()
+//
+//   if (outline) {
+//     ctx.beginPath()
+//     ctx.arc(cr, cr, cr * 0.78, 0, Math.PI * 2)
+//     ctx.strokeStyle = 'rgba(255,255,255,0.55)'
+//     ctx.lineWidth = 1.5
+//     ctx.stroke()
+//   }
+//   return c.toDataURL()
+// }
+
+// 预生成各类型设备的 billboard 图标（模块加载时执行一次）
+// const IMG_CRITICAL = makePointImage('#ff3366', 28, true)
+// const IMG_HUB      = makePointImage('#00aaff', 24, true)
+// const IMG_WIND     = makePointImage('#00e5ff', 20)
+// const IMG_SOLAR    = makePointImage('#ffe066', 20)
+// const IMG_PIPELINE = makePointImage('#ff9500', 18)
+// const IMG_WARNING  = makePointImage('#ffaa00', 22)
+// const IMG_OFFLINE  = makePointImage('#44516a', 16)
+
+// 预计算 NearFarScalar 常量（避免每个点 new 对象，减少 GC 压力）
+// const SCALE_BY_DIST       = new Cesium.NearFarScalar(1e4, 1.2, 8e6, 0.3)
+// const TRANSLUCENCY_BY_DIST = new Cesium.NearFarScalar(1e5, 1.0, 1.2e7, 0.0)
+
+// 预计算颜色常量（避免每帧 fromCssColorString 解析开销）
+// const C_CRITICAL = Cesium.Color.fromCssColorString('#ff3366').withAlpha(1.0)
+// const C_HUB      = Cesium.Color.fromCssColorString('#00aaff').withAlpha(0.95)
+// const C_OFFLINE  = Cesium.Color.fromCssColorString('#44516a').withAlpha(0.5)
+// const C_WIND     = Cesium.Color.fromCssColorString('#00e5ff').withAlpha(0.85)
+// const C_SOLAR    = Cesium.Color.fromCssColorString('#ffe066').withAlpha(0.85)
+// const C_PIPELINE = Cesium.Color.fromCssColorString('#ff9500').withAlpha(0.8)
+// const C_OUTLINE  = Cesium.Color.WHITE.withAlpha(0.5)
+// const C_OUTLINE_HUB = Cesium.Color.WHITE.withAlpha(0.35)
+// const C_OUTLINE_NORM = Cesium.Color.WHITE.withAlpha(0.12)
+
+// 视角中心：覆盖北非+中东+土耳其全部电站区域
+const TARGET_LNG     = 28
+const TARGET_LAT     = 26
+const INTRO_HEIGHT   = 18000000
 
 // Home 视角参数：range=离目标距离(米), pitch=俯角(度)
-const HOME_RANGE     = 1500000
-const HOME_PITCH_DEG = -35
+const HOME_RANGE     = 7500000
+const HOME_PITCH_DEG = -50
 
 /**
  * 统一飞入函数 —— 使用 Cesium flyToBoundingSphere + HeadingPitchRange
@@ -91,21 +306,78 @@ interface Props {
   ionToken: string
   config: SceneConfig
   onConfigChange: (patch: Partial<SceneConfig>) => void  // 配置变更回调 / Config change callback
+  onViewerReady?: (viewer: Cesium.Viewer) => void        // Viewer 就绪回调，供外部图层使用
 }
 
-export default function CesiumViewer({ ionToken, config, onConfigChange }: Props) {
+export default function CesiumViewer({ ionToken, config, onConfigChange, onViewerReady }: Props) {
   const containerRef   = useRef<HTMLDivElement>(null)
   const overlayRef     = useRef<HTMLDivElement>(null)
+  const pulseCanvasRef = useRef<HTMLCanvasElement>(null)
+  const pulseRafRef    = useRef<number | null>(null)
   const viewerRef      = useRef<Cesium.Viewer | null>(null)
-  const pointsRef      = useRef<Cesium.PointPrimitiveCollection | null>(null)
+  const gpuPointsRef   = useRef<GpuPointPrimitive | null>(null)
   const linesRef       = useRef<Cesium.PolylineCollection | null>(null)
   const entitiesRef    = useRef<Map<string, Cesium.Entity>>(new Map())
-  const pulseTimerRef  = useRef<ReturnType<typeof setInterval> | null>(null)
   const streamingRef   = useRef<{ active: boolean; rendered: Set<string> }>({ active: false, rendered: new Set() })
+  const streamTimersRef = useRef<number[]>([])
+  const clusterMetaRef = useRef<Map<string, ClusterMeta>>(new Map())
+  const pointRenderModeRef = useRef<SceneConfig['pointRenderMode']>(config.pointRenderMode)
+  const [streamingOverlayFading, setStreamingOverlayFading] = useState(false)
+  const [hoveredDevice, setHoveredDevice] = useState<Device | null>(null)
+  const [hoveredCluster, setHoveredCluster] = useState<ClusterMeta | null>(null)
+  const [hoverScreenPos, setHoverScreenPos] = useState<{ x: number; y: number } | null>(null)
+  const [clusterCellDeg, setClusterCellDeg] = useState(0.28)
 
   const devices = useStore((s) => s.devices)
   const setSelectedDevice = useStore((s) => s.setSelectedDevice)
   const setLoaded = useStore((s) => s.setLoaded)
+  const setFlyInComplete = useStore((s) => s.setFlyInComplete)
+  const isPointStreaming = useStore((s) => s.isPointStreaming)
+  const pointStreamingProgress = useStore((s) => s.pointStreamingProgress)
+  const setPointStreaming = useStore((s) => s.setPointStreaming)
+  const setPointStreamingProgress = useStore((s) => s.setPointStreamingProgress)
+
+  const pushStreamTimer = (id: number) => {
+    streamTimersRef.current.push(id)
+  }
+
+  const clearStreamTimers = () => {
+    streamTimersRef.current.forEach((id) => window.clearTimeout(id))
+    streamTimersRef.current = []
+  }
+
+  useEffect(() => {
+    pointRenderModeRef.current = config.pointRenderMode
+    setHoveredDevice(null)
+    setHoveredCluster(null)
+    setHoverScreenPos(null)
+  }, [config.pointRenderMode])
+
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer || viewer.isDestroyed() || config.pointRenderMode !== 'cluster' || !config.flyInComplete) return
+
+    let rafId: number | null = null
+    const onCamChanged = () => {
+      if (rafId !== null) return
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        const h = viewer.camera.positionCartographic.height
+        const next = getClusterCellDegByCameraHeight(h, devices.length, config.clusterStrength)
+        setClusterCellDeg((prev) => (Math.abs(prev - next) > 0.015 ? next : prev))
+      })
+    }
+
+    onCamChanged()
+    viewer.camera.changed.addEventListener(onCamChanged)
+    return () => {
+      viewer.camera.changed.removeEventListener(onCamChanged)
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+    }
+  }, [config.clusterStrength, config.flyInComplete, config.pointRenderMode, devices.length])
 
   // 初始化 Cesium Viewer
   useEffect(() => {
@@ -269,9 +541,8 @@ export default function CesiumViewer({ ionToken, config, onConfigChange }: Props
     ;(viewer as any)._applyTheme = applyTheme
 
     // ── GPU Primitive 集合 ────────────────────────────
-    const pointCollection = new Cesium.PointPrimitiveCollection()
-    viewer.scene.primitives.add(pointCollection)
-    pointsRef.current = pointCollection
+    // GpuPointPrimitive: Float32Array 一次打包传 GPU，Draw Call = 1
+    gpuPointsRef.current = new GpuPointPrimitive(viewer.scene)
 
     const lineCollection = new Cesium.PolylineCollection()
     viewer.scene.primitives.add(lineCollection)
@@ -307,6 +578,7 @@ export default function CesiumViewer({ ionToken, config, onConfigChange }: Props
           () => {
             viewer.scene.screenSpaceCameraController.enableInputs = true
             onConfigChange({ flyInComplete: true })  // 飞入完成，可以开始流式加载
+            setFlyInComplete(true)  // 同步到 store，useDeviceTick 才开始 tick
           },
         )
       }, 1100)
@@ -314,38 +586,83 @@ export default function CesiumViewer({ ionToken, config, onConfigChange }: Props
 
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas)
 
-    // 单击：选中设备（PointPrimitive.id）
+    // Single click keeps the current camera stable. Hover still exposes detail.
     handler.setInputAction((event: Cesium.ScreenSpaceEventHandler.PositionedEvent) => {
       const picked = viewer.scene.pick(event.position)
       if (Cesium.defined(picked) && picked.primitive instanceof Cesium.PointPrimitive) {
         const deviceId = picked.primitive.id as string
         if (deviceId) {
-          setSelectedDevice(deviceId)
+          gpuPointsRef.current?.setHover(deviceId)
+          setSelectedDevice(null)
           return
         }
       }
       setSelectedDevice(null)
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
 
-    // 双击空白区域：恢复设备群视角
-    handler.setInputAction((event: Cesium.ScreenSpaceEventHandler.PositionedEvent) => {
-      const picked = viewer.scene.pick(event.position)
-      const isPoint = Cesium.defined(picked) && picked.primitive instanceof Cesium.PointPrimitive
-      if (!isPoint) {
-        flyToTarget(viewer.camera, TARGET_LNG, TARGET_LAT, HOME_RANGE, HOME_PITCH_DEG, 1.5)
-        setSelectedDevice(null)
+    handler.setInputAction((event: Cesium.ScreenSpaceEventHandler.MotionEvent) => {
+      const picked = viewer.scene.pick(event.endPosition)
+      if (Cesium.defined(picked) && picked.primitive instanceof Cesium.PointPrimitive) {
+        const deviceId = picked.primitive.id as string
+        if (deviceId) {
+          gpuPointsRef.current?.setHover(deviceId)
+          if (deviceId.startsWith('cluster:')) {
+            const cluster = clusterMetaRef.current.get(deviceId) ?? null
+            setHoveredCluster(cluster)
+            setHoveredDevice(null)
+            setHoverScreenPos({ x: event.endPosition.x, y: event.endPosition.y })
+            return
+          }
+          const device = useStore.getState().devices.find((d) => d.id === deviceId) ?? null
+          setHoveredCluster(null)
+          setHoveredDevice(device)
+          setHoverScreenPos({ x: event.endPosition.x, y: event.endPosition.y })
+          return
+        }
       }
+      gpuPointsRef.current?.setHover(null)
+      setHoveredDevice(null)
+      setHoveredCluster(null)
+      setHoverScreenPos(null)
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE)
+
+    // 双击：恢复设备群视角
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    handler.setInputAction((_event: Cesium.ScreenSpaceEventHandler.PositionedEvent) => {
+      flyToTarget(viewer.camera, TARGET_LNG, TARGET_LAT, HOME_RANGE, HOME_PITCH_DEG, 1.5)
+      setSelectedDevice(null)
     }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
 
     viewerRef.current = viewer
+    onViewerReady?.(viewer)
+    ;(window as Window & { cesiumViewer?: Cesium.Viewer }).cesiumViewer = viewer
     entitiesRef.current = new Map()
     setLoaded(true)
 
+    const syncCanvas = () => {
+      const c = pulseCanvasRef.current
+      if (!c) return
+      c.width  = c.offsetWidth  || c.parentElement?.clientWidth  || window.innerWidth
+      c.height = c.offsetHeight || c.parentElement?.clientHeight || window.innerHeight
+    }
+    syncCanvas()
+    window.addEventListener('resize', syncCanvas)
+
     return () => {
+      window.removeEventListener('resize', syncCanvas)
       handler.destroy()
+      gpuPointsRef.current?.setHover(null)
+      setHoveredDevice(null)
+      setHoveredCluster(null)
+      setHoverScreenPos(null)
+      if (pulseRafRef.current) {
+        cancelAnimationFrame(pulseRafRef.current)
+        pulseRafRef.current = null
+      }
+      gpuPointsRef.current = null
       if (!viewer.isDestroyed()) viewer.destroy()
+      delete (window as Window & { cesiumViewer?: Cesium.Viewer }).cesiumViewer
       viewerRef.current  = null
-      pointsRef.current  = null
       linesRef.current   = null
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -384,194 +701,397 @@ export default function CesiumViewer({ ionToken, config, onConfigChange }: Props
     }
   }, [config.cameraAction, config.centerLat, config.centerLng, config.height, config.pitch])
 
-  // 流式加载设备数据：只在飞入完成时执行一次 / Stream load: once on fly-in complete
+  // 加载设备数据：飞入完成后一次性 build GPU Primitive / Build GPU Primitive once on fly-in
   useEffect(() => {
-    const viewer = viewerRef.current
-    const points = pointsRef.current
-    const lines  = linesRef.current
-    if (!viewer || viewer.isDestroyed() || !points || !lines) return
-    if (devices.length === 0) return
-
-    // 只有飞入完成才开始 / Only start after fly-in complete
-    if (!config.flyInComplete) {
-      lines.removeAll()
-      points.removeAll()
+    const viewer    = viewerRef.current
+    const gpuPoints = gpuPointsRef.current
+    const lines     = linesRef.current
+    if (!viewer || viewer.isDestroyed() || !gpuPoints || !lines) return
+    const linesCollection = lines
+    if (devices.length === 0 || !config.showAssetLayer) {
+      clearStreamTimers()
+      linesCollection.removeAll()
+      gpuPoints.reset()
+      streamingRef.current.active = false
+      streamingRef.current.rendered.clear()
+      clusterMetaRef.current.clear()
+      setHoveredDevice(null)
+      setHoveredCluster(null)
+      setHoverScreenPos(null)
+      gpuPoints.setHover(null)
+      if (pulseRafRef.current) {
+        cancelAnimationFrame(pulseRafRef.current)
+        pulseRafRef.current = null
+      }
+      const canvas = pulseCanvasRef.current
+      const ctx = canvas?.getContext('2d')
+      if (canvas && ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+      }
+      streamingRef.current.active = false
+      setPointStreaming(false)
+      setPointStreamingProgress(0)
+      viewer.scene.screenSpaceCameraController.enableInputs = true
       return
     }
 
-    // 已加载过则跳过 / Skip if already loaded
+    if (!config.flyInComplete) {
+      clearStreamTimers()
+      linesCollection.removeAll()
+      gpuPoints.reset()
+      streamingRef.current.rendered.clear()
+      clusterMetaRef.current.clear()
+      streamingRef.current.active = false
+      setPointStreaming(false)
+      setPointStreamingProgress(0)
+      // setStreamingOverlayFading(false)
+      viewer.scene.screenSpaceCameraController.enableInputs = true
+      return
+    }
+
+    if (!config.showFlowLines) {
+      linesCollection.removeAll()
+    }
+
+    if (!config.showPulse || config.pointRenderMode === 'cluster') {
+      if (pulseRafRef.current) {
+        cancelAnimationFrame(pulseRafRef.current)
+        pulseRafRef.current = null
+      }
+      const canvas = pulseCanvasRef.current
+      const ctx = canvas?.getContext('2d')
+      if (canvas && ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+      }
+    }
+
     if (streamingRef.current.active) return
     streamingRef.current.active = true
 
-    // 使用当前config值（不依赖它们，避免重复触发）
-    const currentConfig = config
-    const scale = currentConfig.pointSize
+    const currentConfig  = config
+    const scale          = 1
     const isVis = (d: Device) => currentConfig.deviceFilter === 'all' || d.status === currentConfig.deviceFilter
 
-    const substations = devices.filter((d) => d.type === 'substation')
-    const generators  = devices.filter((d) => d.type === 'wind_turbine' || d.type === 'solar_panel')
-    const pipelines   = devices.filter((d) => d.type === 'pipeline')
+    const substations    = devices.filter((d) => d.type === 'substation')
+    const generators     = devices.filter((d) => d.type === 'wind_turbine' || d.type === 'solar_panel')
+    const pipelines      = devices.filter((d) => d.type === 'pipeline')
     const visibleDevices = devices.filter(isVis)
-    const baseSize = new Map<string, number>()
-    const byId = new Map(visibleDevices.map((d) => [d.id, d]))
+    const useClusterMode = currentConfig.pointRenderMode === 'cluster'
+    const dynamicClusterCellDeg = useClusterMode
+      ? clusterCellDeg
+      : visibleDevices.length >= 50_000
+        ? 0.42
+        : visibleDevices.length >= 10_000
+          ? 0.28
+          : 0.18
+    const { clusterDevices, clusterMeta } = useClusterMode
+      ? buildClusterDevices(visibleDevices, dynamicClusterCellDeg)
+      : { clusterDevices: visibleDevices, clusterMeta: new Map<string, ClusterMeta>() }
+    const renderDevices = clusterDevices
+    clusterMetaRef.current = clusterMeta
 
-    // 清空准备流式加载 / Clear for streaming
-    lines.removeAll()
-    points.removeAll()
+    if (useClusterMode) {
+      if (pulseRafRef.current) {
+        cancelAnimationFrame(pulseRafRef.current)
+        pulseRafRef.current = null
+      }
+      const canvas = pulseCanvasRef.current
+      const ctx = canvas?.getContext('2d')
+      if (canvas && ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+      }
+    }
+
+    // 清空旧数据
+    linesCollection.removeAll()
+    gpuPoints.reset()
     viewer.entities.removeAll()
     streamingRef.current.rendered.clear()
 
-    // 流式添加点位 / Stream add points
-    const BATCH_SIZE = 3   // 每批数量 / Batch size
-    const BATCH_DELAY = 80 // 批次间隔(ms) / Delay between batches
+    const shouldShowStreamingOverlay = !useClusterMode && visibleDevices.length >= 10_000
+    setPointStreaming(shouldShowStreamingOverlay)
+    setPointStreamingProgress(0)
+    setStreamingOverlayFading(false)
+    viewer.scene.screenSpaceCameraController.enableInputs = !shouldShowStreamingOverlay
 
-    function addDeviceBatch(startIdx: number) {
-      const batch = visibleDevices.slice(startIdx, startIdx + BATCH_SIZE)
-      if (batch.length === 0) {
-        // 点位加载完成，开始连接线 / Points done, start lines
-        setTimeout(addLines, 200)
+    // 流式加载参数：按时间预算驱动，确保主线程每帧可响应交互
+    const massiveMode = renderDevices.length >= 1000
+    const MIN_BATCH = massiveMode ? 80 : 30
+    const MAX_BATCH = massiveMode ? 520 : 140
+    const TARGET_FPS = 110
+    const TARGET_FRAME_MS = 1000 / TARGET_FPS
+    const FRAME_BUDGET_MS = massiveMode ? 3.8 : 4.6
+    const POINT_PHASE = 0.82
+    const LINE_PHASE = 0.15
+
+    let cursor = 0
+    let currentBatch = massiveMode ? 220 : 80
+    let rafId: number | null = null
+    let lastTs = performance.now()
+    let lineTaskTotal = 0
+    let lineTaskDone = 0
+    let linesReadyTriggered = false
+
+    const updateLineProgress = () => {
+      if (lineTaskTotal <= 0) return
+      const ratio = Math.min(1, lineTaskDone / lineTaskTotal)
+      if (shouldShowStreamingOverlay) {
+        setPointStreamingProgress(POINT_PHASE + ratio * LINE_PHASE)
+      }
+    }
+
+    const onLinesReady = () => {
+      if (linesReadyTriggered) return
+      linesReadyTriggered = true
+
+      const fadeDelayMs = 300
+      const fadeDurationMs = 420
+
+      pushStreamTimer(window.setTimeout(() => {
+        if (shouldShowStreamingOverlay) {
+          setPointStreamingProgress(0.98)
+          setStreamingOverlayFading(true)
+        }
+      }, fadeDelayMs))
+
+      pushStreamTimer(window.setTimeout(() => {
+        if (shouldShowStreamingOverlay) {
+          setPointStreaming(false)
+          setPointStreamingProgress(0)
+          setStreamingOverlayFading(false)
+        }
+        viewer.scene.screenSpaceCameraController.enableInputs = true
+      }, fadeDelayMs + fadeDurationMs))
+    }
+
+    function addDeviceBatch(ts: number) {
+      if (!viewer || viewer.isDestroyed() || !gpuPoints) return
+
+      const dt = Math.max(1, ts - lastTs)
+      lastTs = ts
+
+      const frameStart = performance.now()
+      let loops = 0
+      while (cursor < renderDevices.length && performance.now() - frameStart < FRAME_BUDGET_MS) {
+        const start = cursor
+        const end = Math.min(renderDevices.length, start + Math.floor(currentBatch))
+        gpuPoints.addRange(renderDevices, start, end, scale)
+        for (let i = start; i < end; i++) {
+          streamingRef.current.rendered.add(renderDevices[i].id)
+        }
+        cursor = end
+        loops++
+        if (loops > 8) break
+      }
+      const pointRatio = Math.min(1, cursor / Math.max(1, renderDevices.length))
+      if (shouldShowStreamingOverlay) {
+        setPointStreamingProgress(pointRatio * POINT_PHASE)
+      }
+
+      // 动态调参：当前帧预算富余则增大 batch，反之减小
+      if (dt < TARGET_FRAME_MS * 0.85) {
+        currentBatch = Math.min(MAX_BATCH, currentBatch * 1.12)
+      } else if (dt > TARGET_FRAME_MS * 1.25) {
+        currentBatch = Math.max(MIN_BATCH, currentBatch * 0.78)
+      }
+
+      if (cursor >= renderDevices.length) {
+        if (shouldShowStreamingOverlay) {
+          setPointStreamingProgress(POINT_PHASE)
+        }
+        pushStreamTimer(window.setTimeout(() => {
+          lineTaskTotal = 0
+          lineTaskDone = 0
+          linesReadyTriggered = false
+          if (useClusterMode) {
+            onLinesReady()
+          } else {
+            if (currentConfig.showFlowLines) {
+              addLines()
+            }
+            if (currentConfig.showPulse) {
+              startPulseOverlay()
+            }
+            if (lineTaskTotal === 0) {
+              onLinesReady()
+            }
+          }
+        }, 160))
         return
       }
 
-      batch.forEach((d) => {
-        const isCritical = d.status === 'critical'
-        const isWarning  = d.status === 'warning'
-        const isOffline  = d.status === 'offline'
-        const isHub      = d.type === 'substation'
-
-        const size = isCritical ? 14 * scale : isHub ? 12 * scale : isWarning ? 9 * scale : 7 * scale
-
-        const color = isCritical ? Cesium.Color.fromCssColorString('#ff3366').withAlpha(1.0)
-          : isHub ? Cesium.Color.fromCssColorString('#00aaff').withAlpha(0.95)
-          : isOffline ? Cesium.Color.fromCssColorString('#44516a').withAlpha(0.5)
-          : d.type === 'wind_turbine' ? Cesium.Color.fromCssColorString('#00e5ff').withAlpha(0.85)
-          : d.type === 'solar_panel' ? Cesium.Color.fromCssColorString('#ffe066').withAlpha(0.85)
-          : Cesium.Color.fromCssColorString('#ff9500').withAlpha(0.8)
-
-        // 初始小尺寸，随后渐显 / Start small then grow
-        const p = points.add({
-          id: d.id,
-          position: Cesium.Cartesian3.fromDegrees(d.lng, d.lat, 300),
-          color,
-          pixelSize: size * 0.3,  // 初始小 / Start small
-          outlineColor: Cesium.Color.WHITE.withAlpha(isCritical ? 0.6 : isHub ? 0.4 : 0.15),
-          outlineWidth: isCritical ? 3 : isHub ? 2 : 1,
-        })
-        baseSize.set(d.id, size)
-        streamingRef.current.rendered.add(d.id)
-
-        // 渐入动画 / Fade in animation
-        let step = 0
-        const growInterval = setInterval(() => {
-          step++
-          if (step >= 5 || !viewer || viewer.isDestroyed()) {
-            clearInterval(growInterval)
-            return
-          }
-          p.pixelSize = size * (0.3 + 0.7 * (step / 5))
-        }, 30)
-      })
-
-      // 下一批 / Next batch
-      setTimeout(() => addDeviceBatch(startIdx + BATCH_SIZE), BATCH_DELAY)
+      rafId = requestAnimationFrame(addDeviceBatch)
     }
 
-    // 连接线 / Add connection lines
+    // 开始流式加载
+    rafId = requestAnimationFrame(addDeviceBatch)
+
+    // 连接线（最多 30 条）
     function addLines() {
+      const scheduleLine = (delay: number, work: () => void) => {
+        lineTaskTotal++
+        pushStreamTimer(window.setTimeout(() => {
+          work()
+          lineTaskDone++
+          updateLineProgress()
+          if (lineTaskDone >= lineTaskTotal) {
+            onLinesReady()
+          }
+        }, delay))
+      }
+
       const isVis = (d: Device) => config.deviceFilter === 'all' || d.status === config.deviceFilter
 
-      // 发电源 -> 最近变电站
-      generators.filter(isVis).forEach((gen, idx) => {
-        setTimeout(() => {
-          const hubs = substations.filter(isVis)
-          if (hubs.length === 0) return
+      const hubs = substations.filter(isVis)
+      const pls  = pipelines.filter(isVis)
+      if (hubs.length === 0) return
+
+      // ── 20 条发电线（按负载降序）──────────────────────────────
+      const MAX_GEN_LINES  = 20
+      const MAX_PIPE_LINES = 10
+
+      const visGens = generators.filter(isVis)
+        .map((gen) => {
           const nearest = hubs.reduce((best, ss) =>
-            Math.hypot(ss.lat - gen.lat, ss.lng - gen.lng) < Math.hypot(best.lat - gen.lat, best.lng - gen.lng) ? ss : best,
+            Math.hypot(ss.lat - gen.lat, ss.lng - gen.lng) <
+            Math.hypot(best.lat - gen.lat, best.lng - gen.lng) ? ss : best,
           hubs[0])
           const dist = Math.hypot(nearest.lat - gen.lat, nearest.lng - gen.lng)
-          if (dist > 7) return
+          return { gen, nearest, dist, load: Math.min(gen.power / 5, 1) }
+        })
+        .filter(({ dist }) => dist <= 7)
+        .sort((a, b) => b.load - a.load)   // 高负载优先
+        .slice(0, MAX_GEN_LINES)
 
-          const load = Math.min(gen.power / 5, 1)
+      visGens.forEach(({ gen, nearest, dist, load }, idx) => {
+        scheduleLine(idx * 60, () => {
           const h = Math.min(42000, 16000 + dist * 4500)
-          const lineColor = new Cesium.Color(0.1 + 0.7 * load, 0.85 - 0.45 * load, 1.0 - 0.5 * load, 0.72)
-          lines.add({
-            positions: arcPositions(gen.lng, gen.lat, nearest.lng, nearest.lat, h, 16),
-            material: Cesium.Material.fromType('Color', { color: lineColor }),
-            width: 1.4 + load * 1.0,
+          const lineColor = new Cesium.Color(
+            0.05 + 0.35 * load,
+            0.55 + 0.30 * (1 - load),
+            0.90 + 0.10 * (1 - load),
+            0.68 + 0.18 * load,
+          )
+          linesCollection.add({
+            positions: arcPositions(gen.lng, gen.lat, nearest.lng, nearest.lat, h, 20),
+            material: createFlowMaterial(lineColor, 1.6 + load * 0.8, 0.85 + load * 0.4),
+            width: 1.4 + load * 1.4,
           })
-        }, idx * 40)
+        })
       })
 
-      // 变电站 -> 最近管道
-      const genCount = generators.filter(isVis).length
-      substations.filter(isVis).forEach((ss, idx) => {
-        setTimeout(() => {
-          const pls = pipelines.filter(isVis)
-          if (pls.length === 0) return
-          const nearest = pls.reduce((best, pl) =>
-            Math.hypot(pl.lat - ss.lat, pl.lng - ss.lng) < Math.hypot(best.lat - ss.lat, best.lng - ss.lng) ? pl : best,
-          pls[0])
-          const dist = Math.hypot(nearest.lat - ss.lat, nearest.lng - ss.lng)
-          if (dist > 6) return
-
-          lines.add({
-            positions: arcPositions(ss.lng, ss.lat, nearest.lng, nearest.lat, Math.min(30000, 12000 + dist * 3500), 14),
-            material: Cesium.Material.fromType('Color', {
-              color: Cesium.Color.fromCssColorString('#b38bff').withAlpha(0.58),
-            }),
-            width: 1.3,
+      // ── 10 条输配线（变电站->管道，按距离近优先）─────────────
+      if (pls.length > 0) {
+        const visPipes = hubs
+          .map((ss) => {
+            const nearest = pls.reduce((best, pl) =>
+              Math.hypot(pl.lat - ss.lat, pl.lng - ss.lng) <
+              Math.hypot(best.lat - ss.lat, best.lng - ss.lng) ? pl : best,
+            pls[0])
+            const dist = Math.hypot(nearest.lat - ss.lat, nearest.lng - ss.lng)
+            return { ss, nearest, dist }
           })
-        }, (genCount + idx) * 40)
-      })
+          .filter(({ dist }) => dist <= 6)
+          .sort((a, b) => a.dist - b.dist)  // 近距离优先
+          .slice(0, MAX_PIPE_LINES)
 
-      // 启动呼吸动画 / Start pulse animation after lines
-      setTimeout(() => {
-        if (pulseTimerRef.current) clearInterval(pulseTimerRef.current)
-        pulseTimerRef.current = setInterval(() => {
-          if (!viewer || viewer.isDestroyed()) return
-          const t = Date.now() / 1000
-          for (let i = 0; i < points.length; i += 1) {
-            const p = points.get(i)
-            const id = p.id as string
-            const d = byId.get(id)
-            if (!d) continue
-            const base = baseSize.get(id) ?? 5 * scale
-            if (d.status === 'critical') {
-              const s = 1 + 0.28 * Math.abs(Math.sin(t * Math.PI * 1.1))
-              p.pixelSize = base * s
-            } else {
-              p.pixelSize = base
-            }
-          }
-        }, 90)
-      }, visibleDevices.length * 40 + 500)
+        visPipes.forEach(({ ss, nearest, dist }, idx) => {
+          scheduleLine((MAX_GEN_LINES + idx) * 60, () => {
+            const purpleBase = 0.45 + (idx / MAX_PIPE_LINES) * 0.2
+            const flowColor = new Cesium.Color(purpleBase, 0.22, 0.88, 0.58)
+            linesCollection.add({
+              positions: arcPositions(ss.lng, ss.lat, nearest.lng, nearest.lat,
+                Math.min(30000, 12000 + dist * 3500), 18),
+              material: createFlowMaterial(flowColor, 1.2, 0.75),
+              width: 1.1 + (idx % 3) * 0.15,
+            })
+          })
+        })
+      }
+
     }
 
-    // 开始流式加载 / Start streaming
-    addDeviceBatch(0)
+    function startPulseOverlay() {
+      if (pulseRafRef.current) {
+        cancelAnimationFrame(pulseRafRef.current)
+        pulseRafRef.current = null
+      }
+      const canvas = pulseCanvasRef.current
+      if (!canvas) return
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+
+      const transforms = Cesium.SceneTransforms as unknown as {
+        worldToWindowCoordinates?: (scene: Cesium.Scene, position: Cesium.Cartesian3, result?: Cesium.Cartesian2) => Cesium.Cartesian2 | undefined
+        wgs84ToWindowCoordinates?: (scene: Cesium.Scene, position: Cesium.Cartesian3, result?: Cesium.Cartesian2) => Cesium.Cartesian2 | undefined
+      }
+      const toScreen = transforms.worldToWindowCoordinates ?? transforms.wgs84ToWindowCoordinates
+      if (!toScreen) return
+
+      const criticalWorld = devices
+        .filter((d) => d.status === 'critical' && (config.deviceFilter === 'all' || d.status === config.deviceFilter))
+        .slice(0, 100)
+        .map((d) => Cesium.Cartesian3.fromDegrees(d.lng, d.lat, 300))
+
+      if (criticalWorld.length === 0) return
+      const scratchC2 = new Cesium.Cartesian2()
+
+      const draw = () => {
+        if (!viewer || viewer.isDestroyed()) return
+        const w = canvas.width
+        const h = canvas.height
+        ctx.clearRect(0, 0, w, h)
+
+        const t = performance.now() / 1000
+        for (const worldPos of criticalWorld) {
+          const sp = toScreen(viewer.scene, worldPos, scratchC2)
+          if (!sp || sp.x < 0 || sp.x > w || sp.y < 0 || sp.y > h) continue
+
+          for (let ring = 0; ring < 3; ring++) {
+            const phase  = (t * 1.2 + ring * 0.333) % 1.0
+            const radius = phase * 36 + 4
+            const alpha  = (1.0 - phase) * 0.65
+
+            ctx.beginPath()
+            ctx.arc(sp.x, sp.y, radius, 0, Math.PI * 2)
+            ctx.strokeStyle = `rgba(0,185,255,${alpha.toFixed(3)})`
+            ctx.lineWidth = 1.6 - phase * 0.9
+            ctx.stroke()
+          }
+        }
+
+        pulseRafRef.current = requestAnimationFrame(draw)
+      }
+
+      pulseRafRef.current = requestAnimationFrame(draw)
+    }
 
     return () => {
-      if (pulseTimerRef.current) { clearInterval(pulseTimerRef.current); pulseTimerRef.current = null }
+      clearStreamTimers()
+      streamingRef.current.active = false
+      setPointStreaming(false)
+      setPointStreamingProgress(0)
+      setStreamingOverlayFading(false)
+      if (!viewer.isDestroyed()) {
+        viewer.scene.screenSpaceCameraController.enableInputs = true
+      }
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (pulseRafRef.current) {
+        cancelAnimationFrame(pulseRafRef.current)
+        pulseRafRef.current = null
+      }
     }
-    // 只在flyInComplete变化时触发，其他配置变化不重新加载
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.flyInComplete])
+  }, [clusterCellDeg, config.flyInComplete, config.pointRenderMode, config.showAssetLayer, config.showFlowLines, config.showPulse, devices.length, setPointStreaming, setPointStreamingProgress])
 
-  // 选中设备时飞入 — flyTo 完成后强制解锁相机，允许自由拖动
+  // Keep selected device state for side-panel compatibility, but do not auto-fly on point clicks.
   const selectedId = useStore((s) => s.selectedDeviceId)
   useEffect(() => {
-    const viewer = viewerRef.current
-    if (!viewer || viewer.isDestroyed() || !selectedId) return
-    const device = devices.find((d) => d.id === selectedId)
-    if (!device) return
-
-    flyToTarget(
-      viewer.camera,
-      device.lng, device.lat,
-      80000, -50, 1.8,
-      () => { viewer.scene.screenSpaceCameraController.enableInputs = true },
-    )
-  }, [selectedId, devices])
+    if (!selectedId) return
+  }, [selectedId])
 
   return (
     <>
@@ -580,6 +1100,136 @@ export default function CesiumViewer({ ionToken, config, onConfigChange }: Props
         className="w-full h-full"
         style={{ position: 'absolute', inset: 0 }}
       />
+      <canvas
+        ref={pulseCanvasRef}
+        style={{
+          position: 'absolute', inset: 0,
+          width: '100%', height: '100%',
+          pointerEvents: 'none',
+          zIndex: 2,
+        }}
+      />
+      {isPointStreaming && (
+        <div
+          style={{
+            position: 'absolute', inset: 0,
+            zIndex: 4,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(4,8,16,0.62)',
+            opacity: streamingOverlayFading ? 0 : 1,
+            transition: 'opacity 420ms ease',
+            userSelect: 'none',
+            pointerEvents: 'auto',
+          }}
+        >
+          <div style={{ width: 460, maxWidth: '86vw' }}>
+            <div
+              style={{
+                marginBottom: 10,
+                color: '#dbeafe',
+                fontSize: 14,
+                fontWeight: 700,
+                letterSpacing: 1.4,
+                textTransform: 'uppercase',
+                display: 'flex',
+                justifyContent: 'space-between',
+              }}
+            >
+              <span>Streaming points...</span>
+              <span>{Math.round(pointStreamingProgress * 100)}%</span>
+            </div>
+            <div
+              style={{
+                width: '100%',
+                height: 12,
+                borderRadius: 999,
+                overflow: 'hidden',
+                background: 'rgba(148,163,184,0.32)',
+                boxShadow: 'inset 0 0 0 1px rgba(148,163,184,0.34)',
+              }}
+            >
+              <div
+                style={{
+                  width: `${Math.max(0, Math.min(100, pointStreamingProgress * 100))}%`,
+                  height: '100%',
+                  background: 'linear-gradient(90deg, #0ea5e9, #22d3ee)',
+                  transition: 'width 120ms linear',
+                }}
+              />
+            </div>
+            <div
+              style={{
+                marginTop: 10,
+                color: '#bfdbfe',
+                fontSize: 12,
+                letterSpacing: 0.9,
+              }}
+            >
+              Loading high-density geospatial points. Camera controls will resume automatically.
+            </div>
+          </div>
+        </div>
+      )}
+      {hoveredCluster && hoverScreenPos && !isPointStreaming && (
+        <div
+          style={{
+            position: 'absolute',
+            left: hoverScreenPos.x + 14,
+            top: hoverScreenPos.y + 14,
+            zIndex: 6,
+            pointerEvents: 'none',
+            background: 'rgba(8,12,20,0.92)',
+            border: '1px solid rgba(34,211,238,0.55)',
+            borderRadius: 10,
+            padding: '8px 10px',
+            minWidth: 180,
+            color: '#e2e8f0',
+            boxShadow: '0 8px 24px rgba(2,6,23,0.45)',
+            backdropFilter: 'blur(6px)',
+          }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#67e8f9', marginBottom: 6 }}>
+            Cluster Point
+          </div>
+          <div style={{ fontSize: 11, lineHeight: 1.6 }}>
+            <div>Devices: {hoveredCluster.count}</div>
+            <div>Lng: {hoveredCluster.lng.toFixed(3)}</div>
+            <div>Lat: {hoveredCluster.lat.toFixed(3)}</div>
+          </div>
+        </div>
+      )}
+      {hoveredDevice && hoverScreenPos && !isPointStreaming && (
+        <div
+          style={{
+            position: 'absolute',
+            left: hoverScreenPos.x + 14,
+            top: hoverScreenPos.y + 14,
+            zIndex: 6,
+            pointerEvents: 'none',
+            background: 'rgba(8,12,20,0.92)',
+            border: '1px solid rgba(56,189,248,0.55)',
+            borderRadius: 10,
+            padding: '8px 10px',
+            minWidth: 220,
+            color: '#e2e8f0',
+            boxShadow: '0 8px 24px rgba(2,6,23,0.45)',
+            backdropFilter: 'blur(6px)',
+          }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: '#7dd3fc', marginBottom: 6 }}>
+            {hoveredDevice.name}
+          </div>
+          <div style={{ fontSize: 11, lineHeight: 1.6 }}>
+            <div>Type: {hoveredDevice.type}</div>
+            <div>Status: {hoveredDevice.status}</div>
+            <div>Power: {hoveredDevice.power.toFixed(2)} MW</div>
+            <div>Temp: {hoveredDevice.temperature.toFixed(1)} °C</div>
+            {hoveredDevice.pressure != null ? <div>Pressure: {hoveredDevice.pressure.toFixed(2)} bar</div> : null}
+          </div>
+        </div>
+      )}
       {/* 加载遮罩：底图 tile 加载完成前数黑，防止粉色/薄磯画面显示 */}
       <div
         ref={overlayRef}

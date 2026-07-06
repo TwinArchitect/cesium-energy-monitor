@@ -8,6 +8,11 @@ export const useStore = create<AppState>((set) => ({
   alerts: [],
   selectedDeviceId: null,
   isLoaded: false,
+  flyInComplete: false,
+  isPointStreaming: false,
+  pointStreamingProgress: 0,
+  stations: [],
+  sseConnected: false,
 
   setDevices: (devices) => set({ devices }),
 
@@ -28,4 +33,9 @@ export const useStore = create<AppState>((set) => ({
   setSelectedDevice: (id) => set({ selectedDeviceId: id }),
 
   setLoaded: (v) => set({ isLoaded: v }),
+  setFlyInComplete: (v) => set({ flyInComplete: v }),
+  setPointStreaming: (v) => set({ isPointStreaming: v }),
+  setPointStreamingProgress: (v) => set({ pointStreamingProgress: v }),
+  setStations: (stations) => set({ stations }),
+  setSseConnected: (v) => set({ sseConnected: v }),
 }))

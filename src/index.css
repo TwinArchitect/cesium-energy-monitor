@@ -13,6 +13,7 @@ html, body, #root {
   overflow: hidden;
   background: #0a0e1a;
   font-family: 'Inter', system-ui, sans-serif;
+  color-scheme: dark;
 }
 
 .cesium-widget,
