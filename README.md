@@ -1,73 +1,110 @@
-# React + TypeScript + Vite
+# Smart Grid Geospatial Twin
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+AI-assisted geospatial energy operations demo built with React, Cesium, and TypeScript.
 
-Currently, two official plugins are available:
+This project is currently a concept demo for presenting renewable energy portfolio monitoring, weather exposure, market risk, and operator decision support in a 3D GIS interface. It is designed for portfolio/client demonstration rather than production operation.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Current Scope
 
-## React Compiler
+The current demo includes:
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- Cesium 3D globe visualization.
+- Simulated renewable energy assets across North Africa, the Middle East, and South Europe.
+- Scenario controls for Normal Ops, Sandstorm Impact, Night Low Output, and High Price Risk.
+- Weather/risk heatmap layer.
+- Dynamic station visualization with output and status indicators.
+- AI Grid Copilot and AI Risk Signal panels driven by demo logic.
+- Optional Transmission Network overlay for support context.
+- Front-end simulated data by default, so the demo can run without a backend.
 
-## Expanding the ESLint configuration
+## Architecture
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+Default mode is front-end only:
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```text
+React + Cesium UI
+  -> scenario state
+  -> generated demo assets/weather grid
+  -> Cesium station, heatmap, network, and panel rendering
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Optional remote API mode:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```text
+React + Cesium UI
+  -> POST /api/calculate
+  -> Node/Express server
+  -> Supabase assets + weather_grid read
+  -> request-time simulation result
+  -> Cesium rendering
 ```
+
+The backend path is request-based. It does not rely on Supabase Realtime/SSE as the primary runtime flow.
+
+## Run Locally
+
+Install dependencies:
+
+```bash
+pnpm install
+```
+
+Create `.env`:
+
+```env
+VITE_CESIUM_ION_TOKEN=<your Cesium Ion token>
+```
+
+Start the front-end demo:
+
+```bash
+pnpm dev
+```
+
+Open:
+
+```text
+http://localhost:5173
+```
+
+## Optional Remote API Mode
+
+The app can call the local Node server instead of using generated front-end demo data.
+
+Front-end `.env`:
+
+```env
+VITE_CESIUM_ION_TOKEN=<your Cesium Ion token>
+VITE_USE_REMOTE_API=true
+VITE_API_BASE_URL=http://localhost:3100
+```
+
+Server environment:
+
+```env
+SUPABASE_URL=https://xxxx.supabase.co
+SUPABASE_SERVICE_KEY=<service role key>
+```
+
+Start the API server from `server/` according to its package scripts, then start the front end with `pnpm dev`.
+
+See `supabase/README.md` for the database-backed API notes.
+
+## Documentation
+
+- `DEMO_GUIDE.md`: how to present the current demo.
+- `PROJECT_MEMORY.md`: handoff memory for future developers and AI agents.
+- `ROADMAP.md`: product and technical roadmap.
+- `supabase/README.md`: optional Supabase-backed API setup.
+- `AGENTS.md`: local agent operating rules for this repository.
+
+## Verification
+
+Useful commands:
+
+```bash
+pnpm build
+pnpm lint
+```
+
+Run these when changing TypeScript/runtime behavior. Simple content or styling updates usually do not require a full build.

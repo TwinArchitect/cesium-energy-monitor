@@ -8,6 +8,8 @@ The current version is best used as an Upwork portfolio demo or early client con
 
 ## Current Demo Status
 
+Phase 1 is complete. Deployment is pending unless a live URL is added here.
+
 The demo currently includes:
 
 - Cesium-based 3D globe visualization.
@@ -89,6 +91,7 @@ The current version is not yet a production-grade system. Known limitations:
 
 Before sharing the Vercel link:
 
+- Confirm the current deployment URL and environment variables.
 - Open the deployed page and confirm the globe renders.
 - Verify Normal Ops loads without console errors.
 - Toggle Weather Heatmap and ensure the heat field looks soft, not like a hard rectangle.

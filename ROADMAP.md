@@ -6,14 +6,16 @@ The long-term direction is an AI-assisted geospatial energy operations twin for 
 
 The current project is a concept demo. The goal is to make the product direction visible enough for clients to understand what can be built next.
 
-## Current Phase: Front-End Concept Demo
+For handoff context, read `PROJECT_MEMORY.md` before changing roadmap priorities.
 
-Status: mostly complete for initial client demonstration.
+## Phase 1: Front-End Concept Demo
+
+Status: completed.
 
 Delivered:
 
 - Cesium 3D globe interface.
-- Front-end simulated energy asset data.
+- Front-end generated energy asset and weather data.
 - Scenario-based operation states.
 - Weather/risk heatmap.
 - Dynamic station visualization.
@@ -21,39 +23,36 @@ Delivered:
 - AI Risk Signal panel.
 - Scenario Brief panel.
 - Optional Transmission Network overlay.
+- Guided scenario progression.
 - English presentation UI.
-- Vercel-friendly front-end deployment path.
+- Front-end-only default run path for simple demo and deployment.
 
-Remaining polish:
+Outcome:
 
+The project can be used as an Upwork/client concept demo for GIS rendering capability, renewable operations storytelling, and AI-assisted decision workflow direction.
+
+## Phase 1.5: Demo Polish And Deployment
+
+Goal: make the completed Phase 1 demo more stable, calmer, and easier to share publicly.
+
+Recommended work:
+
+- Verify the deployed link once deployment is configured.
 - Remove any remaining rectangular heatmap footprint.
-- Further refine Transmission Network so it feels purposeful rather than noisy.
-- Reduce alert noise and make demo mode calmer.
-- Improve responsive layout for smaller screens.
-- Add a stronger guided demo path.
-
-## Phase 1: Demo Hardening
-
-Goal: make the demo stable, clear, and client-ready.
-
-Planned work:
-
-- Final heatmap visual polish.
-- Final Cesium lifecycle stability pass.
-- One-click guided tour.
-- Cleaner default camera framing.
-- Better collapsed panel states.
-- More professional empty/loading/error states.
-- Short in-app context text for public demo visitors.
-- Vercel deployment validation.
+- Refine Transmission Network density and route meaning.
+- Reduce alert noise during demo mode.
+- Improve smaller-screen panel behavior.
+- Improve collapsed panel states.
+- Add a small public-demo context affordance only if needed.
+- Keep the front-end deployment path simple.
 
 Expected outcome:
 
-The demo can be shared as a public project link and used in Upwork/client conversations.
+The demo can be shared as a public project link and used confidently in Upwork/client conversations.
 
 ## Phase 2: Real Data Integration
 
-Goal: replace simulated data with real operational or public data sources.
+Goal: replace selected simulated data with real operational or public data sources without losing the demo clarity.
 
 Potential integrations:
 
@@ -65,13 +64,17 @@ Potential integrations:
 - Operator notes and incident logs.
 - Supabase/Postgres backend persistence.
 
+Recommended first slice:
+
+Start with a narrow real-data path: assets, weather, and one risk calculation. Avoid rebuilding the full architecture around streaming until the actual data source and product need are clear.
+
 Expected outcome:
 
 The application becomes a live operational monitoring prototype instead of a front-end-only concept demo.
 
 ## Phase 3: AI Decision Support
 
-Goal: turn the AI layer from simulated decision logic into a connected decision-support workflow.
+Goal: turn the AI layer from rule-based demo logic into connected decision-support workflow.
 
 Possible AI capabilities:
 
@@ -97,7 +100,7 @@ Production features:
 - Multi-portfolio and multi-region support.
 - Persistent incident history.
 - Audit logs for AI recommendations and operator actions.
-- Real-time event streaming.
+- Real-time event streaming if the product need justifies it.
 - Scenario simulation and replay.
 - Alert routing and workflow assignment.
 - Data quality monitoring.
@@ -112,41 +115,13 @@ Possible product forms:
 - Energy trading and dispatch decision-support tool.
 - Infrastructure portfolio monitoring SaaS.
 
-## Technical Roadmap
-
-Short-term:
-
-- Stabilize Cesium primitives and layer lifecycle.
-- Improve heatmap shader and geometry masking.
-- Simplify transmission overlay controls.
-- Keep front-end deployment simple.
-
-Mid-term:
-
-- Add backend API for scenario calculation.
-- Add database-backed assets and weather grid.
-- Add real data ingestion jobs.
-- Add server-side scenario snapshots.
-- Add test coverage around scenario state and layer toggles.
-
-Long-term:
-
-- Add streaming telemetry.
-- Add AI service integration.
-- Add map layer permissions.
-- Add project/workspace model.
-- Add exportable reports and client-ready scenario summaries.
-
 ## Development Notes For Future Sessions
 
-Current concept priority:
+Current priorities:
 
 1. Keep the demo visually clean.
 2. Avoid adding too many controls.
 3. Use Transmission Network as a later explanatory layer, not a default visual.
 4. Keep AI framed as decision intelligence, not magic automation.
 5. Prefer client-demo clarity over technical maximalism.
-
-Recommended next engineering task:
-
-Finish the visual polish pass for heatmap and Transmission Network, then deploy to Vercel and verify the live URL.
+6. Update `PROJECT_MEMORY.md` when a phase completes or architecture truth changes.
