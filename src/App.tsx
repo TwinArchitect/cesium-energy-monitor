@@ -85,6 +85,17 @@ const DEMO_SCENARIOS: Record<DemoScenario, {
 }
 
 const SCENARIO_SEQUENCE: DemoScenario[] = ['normal', 'sandstorm', 'night', 'price-risk']
+const TOUR_STEPS: Array<{
+  scenario: DemoScenario
+  heatmap: boolean
+  network: boolean
+}> = [
+  { scenario: 'normal', heatmap: false, network: false },
+  { scenario: 'sandstorm', heatmap: true, network: false },
+  { scenario: 'sandstorm', heatmap: true, network: false },
+  { scenario: 'sandstorm', heatmap: true, network: true },
+  { scenario: 'price-risk', heatmap: true, network: false },
+]
 const TOUR_STEP_MS = 6800
 
 const DEMO_BOUNDS = { minLng: -20, maxLng: 70, minLat: 5, maxLat: 45 }
@@ -107,7 +118,7 @@ const DEFAULT_CONFIG: SceneConfig = {
   theme:           'clean-light',
   earthReady:      false,
   flyInComplete:   false,
-  showWeatherHeatmap: true,
+  showWeatherHeatmap: false,
   showAssetLayer:  false,
   deviceFilter:    'all',
   pointRenderMode: 'raw',
@@ -307,6 +318,7 @@ export default function App() {
   const [selectedTime, setSelectedTime] = useState(() => toLocalInput(getScenarioDate(toLocalInput(new Date()), 'normal')))
   const [panelOpen,    setPanelOpen]    = useState(false)
   const [tourPlaying,  setTourPlaying]  = useState(false)
+  const [tourStepIndex, setTourStepIndex] = useState(0)
   const [aiPanelCollapsed, setAiPanelCollapsed] = useState(false)
   const [briefingCollapsed, setBriefingCollapsed] = useState(false)
   const [riskSignalCollapsed, setRiskSignalCollapsed] = useState(false)
@@ -374,7 +386,7 @@ export default function App() {
   useEffect(() => { setStations(stations) },     [stations, setStations])
   useEffect(() => { setSseConnected(connected) }, [connected, setSseConnected])
   useEffect(() => {
-    setDevices(config.showAssetLayer ? generateMassiveDevices(900) : [])
+    setDevices(config.showAssetLayer ? generateMassiveDevices(420) : [])
   }, [config.showAssetLayer, setDevices])
   useDeviceTick()
 
@@ -402,6 +414,7 @@ export default function App() {
   const handleScenarioChange = useCallback((next: DemoScenario) => {
     const nextTime = toLocalInput(getScenarioDate(selectedTime, next))
     setCurrentScenario(next)
+    setTourStepIndex(Math.max(0, SCENARIO_SEQUENCE.indexOf(next)))
     setPanelOpen(false)
     setSelectedTime(nextTime)
     setTourStepStartedAt(Date.now())
@@ -409,19 +422,40 @@ export default function App() {
     setConfig((prev) => ({
       ...prev,
       cameraAction: 'none',
-      showWeatherHeatmap: true,
+      showWeatherHeatmap: next !== 'normal',
+      showAssetLayer: false,
+      showFlowLines: false,
+      showPulse: false,
+    }))
+  }, [selectedTime])
+
+  const applyTourStep = useCallback((stepIndex: number) => {
+    const step = TOUR_STEPS[stepIndex % TOUR_STEPS.length]
+    const nextTime = toLocalInput(getScenarioDate(selectedTime, step.scenario))
+    setTourStepIndex(stepIndex % TOUR_STEPS.length)
+    setCurrentScenario(step.scenario)
+    setPanelOpen(false)
+    setSelectedTime(nextTime)
+    setTourStepStartedAt(Date.now())
+    setTourStepProgress(0)
+    setConfig((prev) => ({
+      ...prev,
+      cameraAction: 'none',
+      showWeatherHeatmap: step.heatmap,
+      showAssetLayer: step.network,
+      showFlowLines: step.network,
+      showPulse: step.network,
+      pointRenderMode: 'raw',
     }))
   }, [selectedTime])
 
   useEffect(() => {
     if (!tourPlaying) return
     const timer = window.setTimeout(() => {
-      const currentIndex = SCENARIO_SEQUENCE.indexOf(currentScenario)
-      const nextScenario = SCENARIO_SEQUENCE[(currentIndex + 1) % SCENARIO_SEQUENCE.length]
-      handleScenarioChange(nextScenario)
+      applyTourStep((tourStepIndex + 1) % TOUR_STEPS.length)
     }, TOUR_STEP_MS)
     return () => window.clearTimeout(timer)
-  }, [tourPlaying, currentScenario, handleScenarioChange])
+  }, [tourPlaying, tourStepIndex, applyTourStep])
 
   useEffect(() => {
     if (!tourPlaying) {
@@ -445,14 +479,35 @@ export default function App() {
     }
 
     setTourPlaying(true)
-    handleScenarioChange('normal')
-  }, [tourPlaying, handleScenarioChange])
+    applyTourStep(0)
+  }, [tourPlaying, applyTourStep])
 
   const currentScenarioDef = DEMO_SCENARIOS[currentScenario]
   const currentScenarioIndex = SCENARIO_SEQUENCE.indexOf(currentScenario)
-  const nextScenario = SCENARIO_SEQUENCE[(currentScenarioIndex + 1) % SCENARIO_SEQUENCE.length]
+  const nextStep = TOUR_STEPS[(tourStepIndex + 1) % TOUR_STEPS.length]
+  const nextLabel = tourPlaying ? DEMO_SCENARIOS[nextStep.scenario].shortLabel : DEMO_SCENARIOS[SCENARIO_SEQUENCE[(currentScenarioIndex + 1) % SCENARIO_SEQUENCE.length]].shortLabel
+  const briefingScenario = useMemo(() => {
+    if (!tourPlaying) return currentScenarioDef
+    if (tourStepIndex === 2) {
+      return {
+        ...currentScenarioDef,
+        narrativeTitle: 'AI identifies a weather-aware redispatch path',
+        narrative: 'The decision layer converts weather exposure, station health, and portfolio output into an operator-ready action queue.',
+        decision: 'Use the AI recommendation to shift dispatch away from exposed solar clusters while reserving storage for evening ramp.',
+      }
+    }
+    if (tourStepIndex === 3) {
+      return {
+        ...currentScenarioDef,
+        narrativeTitle: 'Transmission support reveals cross-region flexibility',
+        narrative: 'The support layer highlights asset density, reserve corridors, and telemetry signals that can help stabilize affected regions.',
+        decision: 'Open the network layer only after the risk is understood, then explain how reserve paths support operational recovery.',
+      }
+    }
+    return currentScenarioDef
+  }, [currentScenarioDef, tourPlaying, tourStepIndex])
   const tourProgress = tourPlaying
-    ? ((currentScenarioIndex + tourStepProgress) / SCENARIO_SEQUENCE.length) * 100
+    ? ((tourStepIndex + tourStepProgress) / TOUR_STEPS.length) * 100
     : ((currentScenarioIndex + 1) / SCENARIO_SEQUENCE.length) * 100
 
   return (
@@ -462,6 +517,7 @@ export default function App() {
         config={config}
         onConfigChange={handleConfigChange}
         onViewerReady={(v) => setViewer(v)}
+        suppressHoverOverlay={tourPlaying}
       />
       <WeatherHeatmap
         viewer={viewer}
@@ -491,13 +547,13 @@ export default function App() {
       <ScenarioAtmosphere scenario={currentScenario} />
 
       <DemoBriefingPanel
-        scenario={currentScenarioDef}
+        scenario={briefingScenario}
         metrics={briefingMetrics}
         isPlaying={tourPlaying}
         progressPercent={tourProgress}
-        stepIndex={currentScenarioIndex}
-        stepCount={SCENARIO_SEQUENCE.length}
-        nextLabel={DEMO_SCENARIOS[nextScenario].shortLabel}
+        stepIndex={tourPlaying ? tourStepIndex : currentScenarioIndex}
+        stepCount={tourPlaying ? TOUR_STEPS.length : SCENARIO_SEQUENCE.length}
+        nextLabel={nextLabel}
         collapsed={briefingCollapsed}
         onTogglePlayback={handleTourToggle}
         onToggleCollapsed={() => setBriefingCollapsed((collapsed) => !collapsed)}

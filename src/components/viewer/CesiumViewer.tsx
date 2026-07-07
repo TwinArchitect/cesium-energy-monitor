@@ -307,9 +307,10 @@ interface Props {
   config: SceneConfig
   onConfigChange: (patch: Partial<SceneConfig>) => void  // 配置变更回调 / Config change callback
   onViewerReady?: (viewer: Cesium.Viewer) => void        // Viewer 就绪回调，供外部图层使用
+  suppressHoverOverlay?: boolean
 }
 
-export default function CesiumViewer({ ionToken, config, onConfigChange, onViewerReady }: Props) {
+export default function CesiumViewer({ ionToken, config, onConfigChange, onViewerReady, suppressHoverOverlay = false }: Props) {
   const containerRef   = useRef<HTMLDivElement>(null)
   const overlayRef     = useRef<HTMLDivElement>(null)
   const pulseCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -322,6 +323,7 @@ export default function CesiumViewer({ ionToken, config, onConfigChange, onViewe
   const streamTimersRef = useRef<number[]>([])
   const clusterMetaRef = useRef<Map<string, ClusterMeta>>(new Map())
   const pointRenderModeRef = useRef<SceneConfig['pointRenderMode']>(config.pointRenderMode)
+  const suppressHoverOverlayRef = useRef(suppressHoverOverlay)
   const [streamingOverlayFading, setStreamingOverlayFading] = useState(false)
   const [hoveredDevice, setHoveredDevice] = useState<Device | null>(null)
   const [hoveredCluster, setHoveredCluster] = useState<ClusterMeta | null>(null)
@@ -352,6 +354,15 @@ export default function CesiumViewer({ ionToken, config, onConfigChange, onViewe
     setHoveredCluster(null)
     setHoverScreenPos(null)
   }, [config.pointRenderMode])
+
+  useEffect(() => {
+    suppressHoverOverlayRef.current = suppressHoverOverlay
+    if (!suppressHoverOverlay) return
+    gpuPointsRef.current?.setHover(null)
+    setHoveredDevice(null)
+    setHoveredCluster(null)
+    setHoverScreenPos(null)
+  }, [suppressHoverOverlay])
 
   useEffect(() => {
     const viewer = viewerRef.current
@@ -601,6 +612,13 @@ export default function CesiumViewer({ ionToken, config, onConfigChange, onViewe
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
 
     handler.setInputAction((event: Cesium.ScreenSpaceEventHandler.MotionEvent) => {
+      if (suppressHoverOverlayRef.current) {
+        gpuPointsRef.current?.setHover(null)
+        setHoveredDevice(null)
+        setHoveredCluster(null)
+        setHoverScreenPos(null)
+        return
+      }
       const picked = viewer.scene.pick(event.endPosition)
       if (Cesium.defined(picked) && picked.primitive instanceof Cesium.PointPrimitive) {
         const deviceId = picked.primitive.id as string
@@ -942,72 +960,37 @@ export default function CesiumViewer({ ionToken, config, onConfigChange, onViewe
 
       const isVis = (d: Device) => config.deviceFilter === 'all' || d.status === config.deviceFilter
 
-      const hubs = substations.filter(isVis)
-      const pls  = pipelines.filter(isVis)
-      if (hubs.length === 0) return
+      const visible = devices.filter(isVis)
+      if (visible.length === 0) return
 
-      // ── 20 条发电线（按负载降序）──────────────────────────────
-      const MAX_GEN_LINES  = 20
-      const MAX_PIPE_LINES = 10
+      const nearestDevice = (lng: number, lat: number, preferred?: Device['type']) => {
+        const candidates = preferred ? visible.filter((d) => d.type === preferred) : visible
+        const pool = candidates.length > 0 ? candidates : visible
+        return pool.reduce((best, d) =>
+          Math.hypot(d.lat - lat, d.lng - lng) < Math.hypot(best.lat - lat, best.lng - lng) ? d : best,
+        pool[0])
+      }
 
-      const visGens = generators.filter(isVis)
-        .map((gen) => {
-          const nearest = hubs.reduce((best, ss) =>
-            Math.hypot(ss.lat - gen.lat, ss.lng - gen.lng) <
-            Math.hypot(best.lat - gen.lat, best.lng - gen.lng) ? ss : best,
-          hubs[0])
-          const dist = Math.hypot(nearest.lat - gen.lat, nearest.lng - gen.lng)
-          return { gen, nearest, dist, load: Math.min(gen.power / 5, 1) }
-        })
-        .filter(({ dist }) => dist <= 7)
-        .sort((a, b) => b.load - a.load)   // 高负载优先
-        .slice(0, MAX_GEN_LINES)
+      const corridors = [
+        { from: [-4.5, 38.4], to: [10.5, 25.5], color: new Cesium.Color(0.0, 0.95, 1.0, 0.92), speed: 1.85, width: 3.4, glow: 1.65, height: 150000 },
+        { from: [32.8, 38.5], to: [45.8, 24.7], color: new Cesium.Color(0.0, 1.0, 0.86, 0.88), speed: 2.05, width: 3.1, glow: 1.45, height: 132000 },
+        { from: [32.7, 27.4], to: [45.8, 24.7], color: new Cesium.Color(0.35, 0.78, 1.0, 0.48), speed: 1.35, width: 1.55, glow: 0.82, height: 92000 },
+        { from: [54.5, 24.3], to: [45.8, 24.7], color: new Cesium.Color(0.55, 0.38, 1.0, 0.42), speed: 1.18, width: 1.35, glow: 0.72, height: 76000 },
+        { from: [10.5, 25.5], to: [32.7, 27.4], color: new Cesium.Color(0.0, 0.72, 1.0, 0.44), speed: 1.28, width: 1.45, glow: 0.78, height: 98000 },
+      ] as const
 
-      visGens.forEach(({ gen, nearest, dist, load }, idx) => {
-        scheduleLine(idx * 60, () => {
-          const h = Math.min(42000, 16000 + dist * 4500)
-          const lineColor = new Cesium.Color(
-            0.05 + 0.35 * load,
-            0.55 + 0.30 * (1 - load),
-            0.90 + 0.10 * (1 - load),
-            0.68 + 0.18 * load,
-          )
+      corridors.forEach((corridor, idx) => {
+        const source = nearestDevice(corridor.from[0], corridor.from[1])
+        const target = nearestDevice(corridor.to[0], corridor.to[1], 'substation')
+        const dist = Math.hypot(source.lat - target.lat, source.lng - target.lng)
+        scheduleLine(idx * 110, () => {
           linesCollection.add({
-            positions: arcPositions(gen.lng, gen.lat, nearest.lng, nearest.lat, h, 20),
-            material: createFlowMaterial(lineColor, 1.6 + load * 0.8, 0.85 + load * 0.4),
-            width: 1.4 + load * 1.4,
+            positions: arcPositions(source.lng, source.lat, target.lng, target.lat, Math.min(corridor.height, 32000 + dist * 5200), 34),
+            material: createFlowMaterial(corridor.color, corridor.speed, corridor.glow),
+            width: corridor.width,
           })
         })
       })
-
-      // ── 10 条输配线（变电站->管道，按距离近优先）─────────────
-      if (pls.length > 0) {
-        const visPipes = hubs
-          .map((ss) => {
-            const nearest = pls.reduce((best, pl) =>
-              Math.hypot(pl.lat - ss.lat, pl.lng - ss.lng) <
-              Math.hypot(best.lat - ss.lat, best.lng - ss.lng) ? pl : best,
-            pls[0])
-            const dist = Math.hypot(nearest.lat - ss.lat, nearest.lng - ss.lng)
-            return { ss, nearest, dist }
-          })
-          .filter(({ dist }) => dist <= 6)
-          .sort((a, b) => a.dist - b.dist)  // 近距离优先
-          .slice(0, MAX_PIPE_LINES)
-
-        visPipes.forEach(({ ss, nearest, dist }, idx) => {
-          scheduleLine((MAX_GEN_LINES + idx) * 60, () => {
-            const purpleBase = 0.45 + (idx / MAX_PIPE_LINES) * 0.2
-            const flowColor = new Cesium.Color(purpleBase, 0.22, 0.88, 0.58)
-            linesCollection.add({
-              positions: arcPositions(ss.lng, ss.lat, nearest.lng, nearest.lat,
-                Math.min(30000, 12000 + dist * 3500), 18),
-              material: createFlowMaterial(flowColor, 1.2, 0.75),
-              width: 1.1 + (idx % 3) * 0.15,
-            })
-          })
-        })
-      }
 
     }
 

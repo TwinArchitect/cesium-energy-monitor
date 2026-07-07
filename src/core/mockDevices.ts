@@ -40,11 +40,11 @@ const FIXED_DEVICES: Omit<Device, 'updatedAt'>[] = [
  * 生成输电网络支援层数据。
  * 这里更偏演示叙事：少量关键资产点 + 枢纽 + 输电线，比纯海量点更可读。
  */
-export function generateMassiveDevices(count: number = 900): Device[] {
+export function generateMassiveDevices(count: number = 420): Device[] {
   const devices: Device[] = []
   const types: Device['type'][] = ['wind_turbine', 'solar_panel', 'solar_panel', 'substation', 'pipeline']
   const statuses: DeviceStatus[] = ['normal', 'warning', 'critical', 'offline']
-  const weights = [0.9, 0.075, 0.02, 0.005]
+  const weights = [0.95, 0.04, 0.008, 0.002]
 
   // Match the geospatial twin theatre: North Africa, Middle East, and South Europe.
   const regions = [

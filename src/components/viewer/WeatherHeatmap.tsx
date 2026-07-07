@@ -25,7 +25,7 @@ const HEIGHT_SCALE = 30000
 
 // 平滑过渡时长（ms）
 const TRANSITION_MS = 3000
-const EDGE_FEATHER_PX = 34
+const EDGE_FEATHER_PX = 58
 
 // 顶点着色器：读取热力纹理 R 通道驱动顶点高度
 const VERTEX_SHADER = `
@@ -60,6 +60,41 @@ function spatialNoise(lng: number, lat: number): number {
     Math.sin(lng * 0.13 + lat * 0.83) * 0.20 +
     Math.cos(lng * 0.57 + lat * 0.61) * 0.10
   ) * 0.5 + 0.5
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
+  return t * t * (3 - 2 * t)
+}
+
+function distanceToSegment(lng: number, lat: number, ax: number, ay: number, bx: number, by: number): number {
+  const vx = bx - ax
+  const vy = by - ay
+  const wx = lng - ax
+  const wy = lat - ay
+  const c1 = vx * wx + vy * wy
+  const c2 = vx * vx + vy * vy
+  const t = c2 === 0 ? 0 : Math.max(0, Math.min(1, c1 / c2))
+  return Math.hypot(lng - (ax + vx * t), lat - (ay + vy * t))
+}
+
+function sandstormMask(lng: number, lat: number): number {
+  const corridor = distanceToSegment(lng, lat, -16, 29, 58, 25)
+  const leadingEdge = distanceToSegment(lng, lat, -4, 21, 42, 18)
+  const band = 1 - smoothstep(5.5, 13.5, Math.min(corridor, leadingEdge * 1.2))
+  const broken = 0.58 + spatialNoise(lng * 1.4, lat * 1.6) * 0.42
+  return Math.max(0, Math.min(1, band * broken))
+}
+
+function pricePatchMask(lng: number, lat: number): number {
+  const corridors = [
+    distanceToSegment(lng, lat, -8, 32, 16, 30),
+    distanceToSegment(lng, lat, 21, 34, 47, 27),
+    distanceToSegment(lng, lat, 35, 26, 58, 24),
+  ]
+  const local = 1 - smoothstep(2.6, 7.5, Math.min(...corridors))
+  const patch = spatialNoise(lng * 2.1 + 8, lat * 2.4 - 4)
+  return Math.max(0, Math.min(1, local * smoothstep(0.38, 0.78, patch)))
 }
 
 /** 热力值 t(0~1) → RGB 色带：暗青→青→绿→黄→橙红
@@ -145,8 +180,8 @@ function estimateAssetInfluence(cell: WeatherGrid, assets: Asset[]): number {
 
   let influence = 0
   for (const asset of assets) {
-    const dx = (asset.lng - cell.lng) / 9
-    const dy = (asset.lat - cell.lat) / 6
+    const dx = (asset.lng - cell.lng) / 7
+    const dy = (asset.lat - cell.lat) / 4.8
     const dist2 = dx * dx + dy * dy
     influence = Math.max(influence, Math.exp(-dist2))
   }
@@ -179,24 +214,33 @@ function buildHeatmapPixels(
     const riskValue = mode === 'price-risk' ? estimatePriceRisk(cell, assets) : 0
     const adjustedIrr = estimateIrradianceFromAssets(cell, assets)
     const assetInfluence = estimateAssetInfluence(cell, assets)
+    const scenarioMask = cell.is_sandstorm
+      ? sandstormMask(cell.lng, cell.lat)
+      : mode === 'price-risk'
+        ? pricePatchMask(cell.lng, cell.lat)
+        : 1
     const raw = mode === 'price-risk'
       ? riskValue
       : adjustedIrr / 1000
     const scenarioBoost = mode === 'sandstorm' ? 1.20 : mode === 'night' ? 0.90 : 1
-    const influence = cell.is_sandstorm ? Math.max(assetInfluence, 0.78) : assetInfluence
-    const val = Math.max(0, Math.min(1, raw * (0.60 + noise * 0.30) * scenarioBoost * (0.25 + influence * 0.75)))
-    if (influence < (mode === 'price-risk' ? 0.16 : 0.10) || val < (mode === 'price-risk' ? 0.24 : 0.08)) continue
+    const influence = cell.is_sandstorm ? Math.max(assetInfluence, 0.62) : assetInfluence
+    const val = Math.max(0, Math.min(1, raw * (0.60 + noise * 0.30) * scenarioBoost * (0.25 + influence * 0.75) * scenarioMask))
+    if (
+      scenarioMask < (cell.is_sandstorm ? 0.18 : mode === 'price-risk' ? 0.26 : 0.01) ||
+      influence < (mode === 'price-risk' ? 0.26 : 0.18) ||
+      val < (mode === 'price-risk' ? 0.28 : 0.08)
+    ) continue
 
     const px     = ((cell.lng - BOUNDS.minLng) / lngSpan) * TEX_SIZE
     const py     = (1 - (cell.lat - BOUNDS.minLat) / latSpan) * TEX_SIZE
     const radius = TEX_SIZE * (
-      cell.is_sandstorm ? 0.20 :
-      mode === 'price-risk' ? 0.13 :
-      mode === 'night' ? 0.10 :
-      0.12
+      cell.is_sandstorm ? 0.12 :
+      mode === 'price-risk' ? 0.075 :
+      mode === 'night' ? 0.085 :
+      0.095
     )
-    const alphaBase  = cell.is_sandstorm ? 0.78 : mode === 'price-risk' ? 0.56 : mode === 'night' ? 0.42 : 0.48
-    const alpha = alphaBase * Math.min(1, 0.35 + influence * 0.65)
+    const alphaBase  = cell.is_sandstorm ? 0.60 : mode === 'price-risk' ? 0.44 : mode === 'night' ? 0.36 : 0.40
+    const alpha = alphaBase * Math.min(1, 0.20 + influence * 0.80) * Math.max(0.42, scenarioMask)
     const [r, g, b] = heatRGB(val, cell.is_sandstorm, mode)
 
     const grad = ctx.createRadialGradient(px, py, 0, px, py, radius)

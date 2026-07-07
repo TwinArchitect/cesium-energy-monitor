@@ -45,6 +45,9 @@ export function useDeviceTick() {
       // 一次性提交，避免 updateDevice * N 的 O(n^2) 开销
       setDevices(updated)
 
+      // Transmission Network is a visual support layer; avoid flooding the demo alert rail.
+      if (total > 100) return
+
       updated.forEach((d) => {
         const now = Date.now()
         const cooldownUntil = cooldowns.current.get(d.id) ?? 0

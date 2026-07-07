@@ -34,10 +34,10 @@ function getSize(d: Device, scale: number): number {
     const mapped = 8 + Math.log2(d.clusterCount + 1) * 2.6
     return Math.min(28, Math.max(8, mapped)) * scale
   }
-  if (d.status === 'critical') return 10 * scale
-  if (d.type   === 'substation') return 9 * scale
-  if (d.status === 'warning')  return 6  * scale
-  return 4.5 * scale
+  if (d.status === 'critical') return 8.5 * scale
+  if (d.type   === 'substation') return 7.5 * scale
+  if (d.status === 'warning')  return 5.5 * scale
+  return 3.6 * scale
 }
 
 export class GpuPointPrimitive {
